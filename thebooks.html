@@ -344,6 +344,25 @@ tr:hover .del{opacity:1}
 .debtlegend span{display:flex;align-items:center;gap:6px}
 .debtlegend i{width:9px;height:9px;flex:0 0 9px}
 
+.split{margin-top:11px;padding-top:11px;border-top:1px solid var(--rule-soft)}
+.split-bar{display:flex;height:6px;background:var(--rule);overflow:hidden}
+.split-bar i.pr{background:#5FA36B}
+.split-bar i.in{background:var(--oxide)}
+.split-key{display:flex;justify-content:space-between;gap:10px;margin-top:7px;
+  font-family:var(--mono);font-size:10px;color:var(--ink-faint);letter-spacing:.03em}
+.split-key span{display:flex;align-items:center;gap:5px}
+.split-key i{width:7px;height:7px;flex:0 0 7px}
+.split-key i.pr{background:#5FA36B}
+.split-key i.in{background:var(--oxide)}
+.paysplit td,.paysplit th{padding:5px 7px;font-size:12px}
+.paysplit .est{color:var(--ink-faint);margin-left:3px}
+
+.check{display:flex;gap:10px;align-items:flex-start;margin-top:14px;padding:11px 12px;
+  border:1px solid var(--rule);background:var(--panel-2);font-size:12.5px;
+  color:var(--ink-dim);cursor:pointer;line-height:1.5}
+.check input{margin-top:2px;accent-color:var(--brass);flex:0 0 auto}
+.check b{color:var(--ink)}
+
 /* ---------------------------------------------------------------- toast */
 .toast{
   position:fixed;left:50%;bottom:calc(var(--nav-h) + 18px);transform:translateX(-50%) translateY(14px);
@@ -376,6 +395,17 @@ tr:hover .del{opacity:1}
   padding-top:4px;border-top:1px solid var(--rule-soft);margin-top:4px}
 .synclist dt{color:var(--ink-faint)}
 .synclist dd{text-align:right;font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
+
+.is-locked .rail,.is-locked .tabs,.is-locked .syncpill{display:none}
+.is-locked .wrap{padding:0;max-width:none}
+.lockwrap{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px}
+.lockbox{width:100%;max-width:300px;text-align:center}
+.lockbox h1{font-family:var(--display);font-size:30px;font-weight:800;
+  letter-spacing:.16em;text-transform:uppercase;line-height:1}
+.locksub{font-family:var(--mono);font-size:10px;color:var(--ink-faint);
+  letter-spacing:.2em;text-transform:uppercase;margin-top:9px}
+.lockbox .inp{text-align:center;padding:12px}
+.lockbox .hint.warn{text-align:center}
 
 /* ---------------------------------------------------------------- mobile */
 .tabs{display:none}
@@ -443,6 +473,7 @@ function migrate(){
     if(!c.id) c.id = `c${String(i+1).padStart(3,'0')}`;
     if(!c.status) c.status = c.balance > 0 ? 'active' : 'paidoff';
     if(c.paidOff === undefined) c.paidOff = '';
+    if(!c.dueDay && c.dueDate) c.dueDay = parseISO(c.dueDate).getDate();
   });
   // bills are named one way on the statement and another in the ledger — rent is
   // written as "Flex", insurance as "Progressive". Seed the known ones.
@@ -684,15 +715,18 @@ document.addEventListener('click', e => {
   const go = e.target.closest('[data-go]');
   if(go && D){ state.view = go.dataset.go; 
 /* ---------------------------------------------------------------- boot */
-try {
-  const cached = localStorage.getItem(KEY);
-  if(cached){ D = JSON.parse(cached); migrate(); autoCheckStale(); bootState(); }
-} catch(e){ D = null; }
+function loadCache(){
+  try {
+    const cached = localStorage.getItem(KEY);
+    if(cached){ D = JSON.parse(cached); migrate(); autoCheckStale(); bootState(); }
+  } catch(e){ D = null; }
+}
+if(!locked) loadCache();
 
 paintNav();
 render();
 paintSync();
-if(cfg.token) pull(); else setSync('idle'); window.scrollTo(0,0); }
+if(cfg.token && !locked) pull(); else if(!cfg.token) setSync('idle'); window.scrollTo(0,0); }
 });
 
 /* ================================================================ month bar */
@@ -717,6 +751,19 @@ document.addEventListener('click', e => {
 });
 
 /* ================================================================ dashboard */
+// The line each category is measured against is what it usually costs — the mean
+// of the months BEFORE this one, up to six of them. Months with no data at all
+// are skipped rather than counted as zero.
+const TYPICAL_WINDOW = 6;
+function typicalFor(cat, month){
+  const months = allMonths().filter(m => m < month).slice(-TYPICAL_WINDOW);
+  if(!months.length) return {avg: 0, n: 0};
+  const sums = months.map(mk => D.transactions
+    .filter(t => t.amt < 0 && t.cat === cat && t.date.startsWith(mk))
+    .reduce((a,t)=> a - t.amt, 0));
+  return {avg: sums.reduce((a,b)=>a+b,0) / months.length, n: months.length};
+}
+
 function viewDash(){
   const tx = monthTxns(state.month);
   const inc = tx.filter(t=>t.amt>0).reduce((a,t)=>a+t.amt,0);
@@ -734,8 +781,9 @@ function viewDash(){
   const cats = Object.keys(D.categories).filter(c => c !== 'Income');
   cats.sort((a,b) => (byCat[b]?.total||0) - (byCat[a]?.total||0));
 
-  const totalCap = cats.reduce((a,c)=> a + (D.budgets[c]||0), 0);
-  const overCount = cats.filter(c => (D.budgets[c]||0) > 0 && (byCat[c]?.total||0) > D.budgets[c]).length;
+  const typical = Object.fromEntries(cats.map(c => [c, typicalFor(c, state.month)]));
+  const totalCap = cats.reduce((a,c)=> a + typical[c].avg, 0);
+  const overCount = cats.filter(c => typical[c].avg > 0 && (byCat[c]?.total||0) > typical[c].avg).length;
 
   let html = monthBar();
 
@@ -748,19 +796,19 @@ function viewDash(){
       <div class="meta">${tx.filter(t=>t.amt<0).length} purchases</div></div>
     <div class="stat"><div class="lbl">Left over</div>
       <div class="val num ${net<0?'neg':''}">${money(net)}</div>
-      <div class="meta">${totalCap ? `caps total ${money(totalCap,{cents:false})}` : 'no caps set'}${overCount?` · <span style="color:var(--oxide)">${overCount} over</span>`:''}</div></div>
+      <div class="meta">${totalCap ? `usually ${money(totalCap,{cents:false})} out` : 'no history yet'}${overCount?` · <span style="color:var(--oxide)">${overCount} above usual</span>`:''}</div></div>
   </div>`;
 
   /* --- what's due in the next week --- */
   html += viewUpcoming();
 
   /* --- the cap lines --- */
-  html += `<div class="sec"><div class="sec-head"><h3>Against your caps</h3><div class="line"></div>
-    <button class="act" data-editcaps>Edit caps</button></div><div class="caps">`;
+  html += `<div class="sec"><div class="sec-head"><h3>Against what you usually spend</h3><div class="line"></div>
+    <span class="act">vs the ${typical[cats[0]]?.n || 0} months before</span></div><div class="caps">`;
 
   for(const c of cats){
     const spent = byCat[c]?.total || 0;
-    const cap = D.budgets[c] || 0;
+    const cap = typical[c].avg;
     if(!spent && !cap) continue;
     // the cap rule sits at 68% of the track, leaving room for overspend to visibly cross it
     const CAP_AT = 68;
@@ -790,7 +838,9 @@ function viewDash(){
             : `<div class="capline unset" style="right:0"></div>`}
         </div>
         <div class="cap-fig ${over?'over':''}">${money(spent,{cents:false})}
-          <span class="of">${cap ? 'of ' + money(cap,{cents:false}) : 'no cap'}</span></div>
+          <span class="of">${cap
+            ? `usually ${money(cap,{cents:false})}` + (typical[c].n < 3 ? '*' : '')
+            : 'no history'}</span></div>
       </div>
       <div class="subs">${
         subs.length ? subs.map(([s,v]) => `<div class="sub-row">
@@ -884,35 +934,7 @@ document.addEventListener('click', e => {
   if(bc){ state.bigCat = bc.dataset.big; state.bigSub = ''; render(); return; }
   const bsub = e.target.closest('[data-bigsub]');
   if(bsub){ state.bigSub = bsub.dataset.bigsub; render(); return; }
-  if(e.target.closest('[data-editcaps]')){ editCaps(); }
 });
-
-function editCaps(){
-  const cats = Object.keys(D.categories).filter(c=>c!=='Income');
-  const body = cats.map(c=>`<div class="caprow">
-      <span>${esc(c)}</span>
-      <input class="inp num" type="number" min="0" step="25" value="${D.budgets[c]||0}"
-             data-cap="${esc(c)}" inputmode="decimal" aria-label="Monthly cap for ${esc(c)}">
-    </div>`).join('');
-  const m = el(`<div class="sheet">
-    <div class="sheet-box" style="max-width:400px">
-      <div class="sec-head"><h3>Monthly caps</h3><div class="line"></div></div>
-      <p style="font-size:12.5px;color:var(--ink-faint);margin-bottom:16px">
-        Seeded from your average spend Jan–Jun 2026. Set a cap to 0 to track a category without a line.</p>
-      ${body}
-      <div style="display:flex;gap:8px;margin-top:18px">
-        <button class="btn ghost" data-close>Cancel</button>
-        <button class="btn" data-savecaps>Save caps</button>
-      </div></div></div>`);
-  m.addEventListener('click', ev => {
-    if(ev.target.closest('[data-close]') || ev.target === m) m.remove();
-    if(ev.target.closest('[data-savecaps]')){
-      m.querySelectorAll('[data-cap]').forEach(i => { D.budgets[i.dataset.cap] = Math.max(0, Number(i.value)||0); });
-      save(); m.remove(); render(); toast('Caps updated');
-    }
-  });
-  document.body.appendChild(m);
-}
 
 /* ---------------------------------------------------------------- upcoming */
 // this one runs off the real calendar, not the ledger — "upcoming" means upcoming
@@ -1150,7 +1172,7 @@ function viewLedger(){
     <span class="act num" style="color:${sum<0?'var(--ink-dim)':'var(--brass)'}">${money(sum)}</span></div>
   ${total ? `<table class="tbl">
     <thead><tr><th>Date</th><th>Item</th><th class="hide-s">Account</th><th style="text-align:right">Amount</th><th></th></tr></thead>
-    <tbody>${shown.map(t=>`<tr>
+    <tbody>${shown.map(t=>`<tr data-txedit="${esc(t.id)}" style="cursor:pointer">
       <td class="num dim" style="white-space:nowrap">${t.date.slice(5).replace('-','/')}</td>
       <td>${esc(t.item)}<div class="dim">${esc(t.cat)}${t.sub?' / '+esc(t.sub):''}${t.note?' · '+esc(t.note):''}</div></td>
       <td class="dim hide-s">${esc(t.account)}</td>
@@ -1159,6 +1181,119 @@ function viewLedger(){
     ${total>300?`<p class="hint" style="margin-top:12px">Showing the newest 300 of ${total.toLocaleString()}. Narrow it with search or filters.</p>`:''}`
   : `<div class="empty"><b>Nothing matches</b>Try a different month, or clear the filters.</div>`}`;
 }
+
+/* ---------------------------------------------------------------- edit a txn */
+function txSheet(id){
+  const t = {...D.transactions.find(x=>x.id===id)};
+  if(!t.id) return;
+  const cats = Object.keys(D.categories);
+  const sameItem = D.transactions.filter(x => x.item === t.item && x.id !== t.id);
+  const mapped = D.items[t.item];
+  let cat = t.cat, sub = t.sub;
+
+  const subOpts = c => (D.categories[c]||[]).map(x=>`<option value="${esc(x)}">`).join('');
+
+  const m = el(`<div class="sheet"><div class="sheet-box">
+    <div class="sec-head"><h3>Edit entry</h3><div class="line"></div>
+      <span class="act num">${t.date}</span></div>
+
+    <div class="field"><label>Item</label>
+      <input class="inp" id="tItem" value="${esc(t.item)}"></div>
+
+    <div class="row2">
+      <div class="field"><label>Category</label>
+        <select class="inp" id="tCat">${cats.map(c=>`<option ${c===cat?'selected':''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="field"><label>Subcategory</label>
+        <input class="inp" id="tSub" list="tSubList" value="${esc(sub)}">
+        <datalist id="tSubList">${subOpts(cat)}</datalist></div>
+    </div>
+
+    <div class="row2">
+      <div class="field"><label>Amount</label>
+        <input class="inp num" id="tAmt" type="number" step="0.01" inputmode="decimal" value="${Math.abs(t.amt)}"></div>
+      <div class="field"><label>Date</label>
+        <input class="inp num" id="tDate" type="date" value="${t.date}"></div>
+    </div>
+
+    <div class="field"><label>Account</label>
+      <select class="inp" id="tAcct">${D.accounts.map(a=>`<option ${a===t.account?'selected':''}>${esc(a)}</option>`).join('')}</select></div>
+
+    <div class="field"><label>Note</label>
+      <input class="inp" id="tNote" value="${esc(t.note||'')}"></div>
+
+    <label class="check"><input type="checkbox" id="tAll" ${sameItem.length?'':'disabled'}>
+      <span>Apply this category to all <b>${sameItem.length}</b> other
+      ${sameItem.length===1?'entry':'entries'} for ${esc(t.item)}${
+        mapped ? ', and to future ones' : ''}</span></label>
+
+    <div style="display:flex;gap:8px;margin-top:18px">
+      <button class="btn ghost" data-close>Cancel</button>
+      <button class="btn" data-savetx>Save changes</button>
+    </div>
+    <button class="btn ghost danger" data-deltx style="margin-top:8px">Delete this entry</button>
+  </div></div>`);
+
+  m.querySelector('#tCat').addEventListener('change', e=>{
+    cat = e.target.value;
+    m.querySelector('#tSubList').innerHTML = subOpts(cat);
+    m.querySelector('#tSub').value = '';
+  });
+
+  m.addEventListener('click', ev=>{
+    if(ev.target.closest('[data-close]') || ev.target === m) return m.remove();
+
+    const del = ev.target.closest('[data-deltx]');
+    if(del){
+      if(del.dataset.sure !== '1'){
+        del.dataset.sure = '1';
+        del.textContent = `Really delete ${t.item} ${money(t.amt)}?`;
+        del.classList.add('armed'); return;
+      }
+      D.transactions = D.transactions.filter(x=>x.id !== id);
+      save(); m.remove(); render(); toast(`Removed ${esc(t.item)}`);
+      return;
+    }
+
+    if(!ev.target.closest('[data-savetx]')) return;
+    const newItem = m.querySelector('#tItem').value.trim() || t.item;
+    const newCat = m.querySelector('#tCat').value;
+    const newSub = m.querySelector('#tSub').value.trim() || 'Uncategorized';
+    const amt = Math.abs(Number(m.querySelector('#tAmt').value) || 0);
+    const rec = D.transactions.find(x=>x.id === id);
+    const wasIn = t.amt > 0;
+
+    Object.assign(rec, {
+      item: newItem, cat: newCat, sub: newSub,
+      amt: wasIn ? amt : -amt,
+      date: m.querySelector('#tDate').value || t.date,
+      account: m.querySelector('#tAcct').value,
+      note: m.querySelector('#tNote').value.trim(),
+    });
+
+    if(!D.categories[newCat]) D.categories[newCat] = [];
+    if(newSub && !D.categories[newCat].includes(newSub)){
+      D.categories[newCat].push(newSub); D.categories[newCat].sort();
+    }
+
+    let touched = 1;
+    if(m.querySelector('#tAll').checked){
+      for(const x of D.transactions){
+        if(x.id !== id && x.item === t.item){ x.cat = newCat; x.sub = newSub; touched++; }
+      }
+      D.items[newItem] = {cat: newCat, sub: newSub};   // and everything logged from here on
+    }
+    if(t.item !== newItem && D.items[newItem] === undefined) D.items[newItem] = {cat: newCat, sub: newSub};
+
+    D.transactions.sort((a,b)=> a.date === b.date ? a.id.localeCompare(b.id) : a.date.localeCompare(b.date));
+    save(); m.remove(); render();
+    toast(touched > 1 ? `Recategorised ${touched} entries` : `Saved ${esc(newItem)}`);
+  });
+  document.body.appendChild(m);
+}
+document.addEventListener('click', e=>{
+  const r = e.target.closest('[data-txedit]');
+  if(r && !e.target.closest('[data-del]')) txSheet(r.dataset.txedit);
+});
 
 /* ================================================================ bills */
 // "now" comes from the ledger itself, not the clock — a month-old export shouldn't
@@ -1411,6 +1546,46 @@ document.addEventListener('click', e=>{
 });
 
 /* ================================================================ cards */
+// Cards carry a due day, not a fixed date, so it rolls with the month.
+function cardDue(c){
+  if(c.dueDay) return c.dueDay;
+  if(c.dueDate) return parseISO(c.dueDate).getDate();
+  return null;
+}
+
+/* --- how much of each payment actually cut the balance ---------------------
+   Interest depends on the balance at the time, and the only balance known for
+   certain is today's. So walk backwards month by month:
+       start = (end + payments - charges) / (1 + monthly rate)
+   Charges are read from transactions whose ACCOUNT is the card. That relies on
+   every charge having been logged, so anything before the current month is an
+   estimate and is labelled as one. */
+function cardMonths(c, count){
+  const r = c.apr / 12;
+  const ref = ledgerNow();
+  const pays = cardPayments(c);
+  const charges = D.transactions.filter(t => t.amt < 0 && t.account === c.name);
+
+  const sumIn = (rows, mk) => rows.filter(t => t.date.slice(0,7) === mk).reduce((a,t)=> a - t.amt, 0);
+
+  const out = [];
+  let mk = ref.slice(0,7), end = c.balance;
+  for(let i = 0; i < (count || 12); i++){
+    const paid = sumIn(pays, mk), chg = sumIn(charges, mk);
+    const start = r ? (end + paid - chg) / (1 + r) : (end + paid - chg);
+    const interest = Math.max(0, start * r);
+    // her rule: interest comes out of the payment first, the rest hits principal
+    const toInterest = Math.min(paid, interest);
+    const toPrincipal = Math.max(0, paid - interest);
+    out.push({mk, start, end, paid, charges: chg, interest, toInterest, toPrincipal,
+              exact: i === 0, shortfall: paid > 0 && paid < interest});
+    end = start;
+    if(start <= 0.005 && paid === 0 && chg === 0) break;
+    mk = shiftMonth(mk, -1);
+  }
+  return out.reverse();
+}
+
 function monthsToPayoff(bal, apr, pay){
   if(bal <= 0) return 0;
   if(pay <= 0) return Infinity;
@@ -1419,22 +1594,41 @@ function monthsToPayoff(bal, apr, pay){
   if(pay <= bal*r) return Infinity;
   return -Math.log(1 - bal*r/pay) / Math.log(1+r);
 }
+// Ledger items for cards are written loosely and some carry a literal wildcard
+// ("Mac*s Card" for "Macy's Card"), so * has to expand rather than be stripped.
+function cardMatcher(ledgerItem){
+  const raw = (ledgerItem||'').trim();
+  if(raw.length < 3) return null;
+  const rx = new RegExp('^' + raw.split('*')
+    .map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.*') + '$', 'i');
+  return item => rx.test(item);
+}
+function cardPayments(c){
+  const m = cardMatcher(c.ledgerItem);
+  if(!m) return [];
+  return D.transactions.filter(t => t.amt < 0 && t.cat === 'Bills'
+    && t.sub === 'Credit Card' && m(t.item));
+}
 function lastPaymentFor(card){
-  // ledger items are written loosely, and may contain wildcards — match on the first word
-  const key = (card.ledgerItem||'').replace(/\*/g,'').trim().split(/\s+/)[0].toLowerCase();
-  if(key.length < 3) return null;
-  const hits = D.transactions.filter(t => t.cat==='Bills' && t.sub==='Credit Card'
-    && t.item.toLowerCase().includes(key));
+  const hits = cardPayments(card);
   if(!hits.length) return null;
   const newest = hits.reduce((a,t)=> t.date > a.date ? t : a);
   return {amount: Math.abs(newest.amt), date: newest.date};
 }
 
 function viewCards(){
+  const nowD = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const enrich = c => {
     const lp = lastPaymentFor(c);
     const pay = lp ? lp.amount : c.planned;
-    return {...c, pay, mi: c.balance * c.apr/12, n: monthsToPayoff(c.balance, c.apr, pay), lp};
+    const day = cardDue(c);
+    const months = cardMonths(c, 13);
+    const withPay = months.filter(m => m.paid > 0);
+    const split = withPay.length ? withPay[withPay.length-1] : null;
+    const yearInterest = months.slice(-12).reduce((a,m)=> a + m.toInterest, 0);
+    return {...c, pay, mi: c.balance * c.apr/12, n: monthsToPayoff(c.balance, c.apr, pay), lp,
+            dueNext: day ? nextDue(day, nowD) : null, months, split, yearInterest};
   };
   const live = D.cards.filter(c=>c.status!=='paidoff').map(enrich).sort((a,b)=>b.balance-a.balance);
   const done = D.cards.filter(c=>c.status==='paidoff').sort((a,b)=> (b.paidOff||'').localeCompare(a.paidOff||''));
@@ -1443,6 +1637,8 @@ function viewCards(){
   const monthlyInterest = live.reduce((a,c)=>a+c.mi,0);
   const monthlyPay = live.reduce((a,c)=>a+c.pay,0);
   const stuck = live.filter(c=>!isFinite(c.n) && c.balance>0);
+  const yearInterest = live.reduce((a,c)=> a + c.yearInterest, 0);
+  const yearPaid = live.reduce((a,c)=> a + c.months.slice(-12).reduce((x,m)=>x+m.paid,0), 0);
   const shades = ['#D0A93F','#A98A38','#8CA398','#6F8479','#C4553B','#9C6152','#5C7268','#455A50'];
 
   let html = `<div class="monthbar"><h2>Cards</h2>
@@ -1452,8 +1648,9 @@ function viewCards(){
       <div class="meta">across ${live.length} card${live.length===1?'':'s'}</div></div>
     <div class="stat"><div class="lbl">Interest per month</div><div class="val num" style="color:var(--oxide)">${money(monthlyInterest)}</div>
       <div class="meta">at current balances</div></div>
-    <div class="stat"><div class="lbl">Paying per month</div><div class="val num">${money(monthlyPay)}</div>
-      <div class="meta">${money(monthlyPay-monthlyInterest)} of that is principal</div></div>
+    <div class="stat"><div class="lbl">Interest paid, 12 months</div>
+      <div class="val num" style="color:var(--oxide)">${money(yearInterest,{cents:false})}</div>
+      <div class="meta">of ${money(yearPaid,{cents:false})} paid — ${yearPaid?Math.round(yearInterest/yearPaid*100):0}% went to interest</div></div>
   </div>`;
 
   if(live.length){
@@ -1470,12 +1667,21 @@ function viewCards(){
     <div class="card" data-cardedit="${c.id}" style="cursor:pointer">
       <h4>${esc(c.name)}${c.note?`<span class="pill">${esc(c.note)}</span>`:''}</h4>
       <div class="bal num">${money(c.balance)}</div>
-      <div class="dim" style="font-size:12px">${(c.apr*100).toFixed(2)}% APR${c.dueDate?` · due ${parseISO(c.dueDate).toLocaleDateString('en-US',{month:'short',day:'numeric'})}`:''}</div>
+      <div class="dim" style="font-size:12px">${(c.apr*100).toFixed(2)}% APR${
+        c.dueNext ? ` · due ${c.dueNext.toLocaleDateString('en-US',{month:'short',day:'numeric'})}` : ''}</div>
       <dl>
         <dt>Paying</dt><dd>${money(c.pay)}${c.lp?'':' <span style="color:var(--ink-faint)">(planned)</span>'}</dd>
         <dt>Interest / mo</dt><dd class="${c.mi>c.pay*0.5?'warn':''}">${money(c.mi)}</dd>
         <dt>Paid off in</dt><dd class="${isFinite(c.n)?'':'warn'}">${isFinite(c.n) ? `${Math.ceil(c.n)} mo` : 'never'}</dd>
       </dl>
+      ${c.split ? `<div class="split" title="Last payment of ${money(c.split.paid)}">
+        <div class="split-bar">
+          <i class="pr" style="flex:${Math.max(c.split.toPrincipal,0.001)}"></i>
+          <i class="in" style="flex:${Math.max(c.split.toInterest,0.001)}"></i></div>
+        <div class="split-key">
+          <span><i class="pr"></i>${money(c.split.toPrincipal)} principal</span>
+          <span><i class="in"></i>${money(c.split.toInterest)} interest</span></div>
+      </div>` : ''}
       <button class="cardact" data-paidoff="${c.id}">Mark paid off</button>
     </div>`).join('')}</div>`
   : `<div class="empty"><b>Nothing owed right now</b>Every card you've got on file is cleared.</div>`;
@@ -1517,13 +1723,29 @@ function cardSheet(id){
     <div class="row2">
       <div class="field"><label>Planned payment</label>
         <input class="inp num" id="cPay" type="number" step="0.01" min="0" inputmode="decimal" value="${c.planned}"></div>
-      <div class="field"><label>Due date</label>
-        <input class="inp num" id="cDue" type="date" value="${c.dueDate||''}"></div>
+      <div class="field"><label>Due day of month</label>
+        <input class="inp num" id="cDue" type="number" min="1" max="31" inputmode="numeric" value="${cardDue(c)||''}"></div>
     </div>
     <div class="field"><label>Ledger item — how payments are written in the ledger</label>
       <input class="inp" id="cItem" value="${esc(c.ledgerItem||'')}" placeholder="how the payment is named"></div>
     <div class="field"><label>Note — optional</label>
       <input class="inp" id="cNote" value="${esc(c.note||'')}" placeholder="Auto pay"></div>
+    ${(()=>{ const ms = cardMonths(c, 13).filter(m=>m.paid>0).slice(-6).reverse();
+      if(!ms.length) return '';
+      return `<div class="field"><label>Recent payments — where the money went</label>
+        <table class="tbl paysplit"><thead><tr><th>Month</th>
+          <th style="text-align:right">Paid</th><th style="text-align:right">Interest</th>
+          <th style="text-align:right">Principal</th></tr></thead><tbody>
+        ${ms.map(m=>`<tr><td class="num dim">${MON3[Number(m.mk.slice(5,7))-1]} ${m.mk.slice(2,4)}${
+            m.exact?'':'<span class="est" title="Estimated from a reconstructed balance">~</span>'}</td>
+          <td class="r">${money(m.paid)}</td>
+          <td class="r" style="color:var(--oxide)">${money(m.toInterest)}</td>
+          <td class="r ${m.shortfall?'':'seen-ok'}">${m.shortfall?'—':money(m.toPrincipal)}</td></tr>`).join('')}
+        </tbody></table>
+        <div class="hint">Only the top row uses the balance you have on file. Earlier months are
+          worked backwards from it and marked ~, so they shift if a charge was never logged.</div></div>`;
+    })()}
+
     <div class="field"><label>Status</label>
       <div class="io">
         <button data-cst="active" aria-pressed="${!wasCleared}">Carrying a balance</button>
@@ -1551,7 +1773,8 @@ function cardSheet(id){
       balance: bal,
       apr: Math.max(0, Number(m.querySelector('#cApr').value)||0) / 100,
       planned: Math.max(0, Number(m.querySelector('#cPay').value)||0),
-      dueDate: m.querySelector('#cDue').value,
+      dueDay: Math.min(31, Math.max(1, Number(m.querySelector('#cDue').value) || 1)),
+      dueDate: '',
       ledgerItem: m.querySelector('#cItem').value.trim(),
       note: m.querySelector('#cNote').value.trim(),
       status,
@@ -1596,6 +1819,54 @@ document.addEventListener('click', e=>{
   toast(`Removed ${esc(gone.item)} <span class="num">${money(gone.amt)}</span>`);
 });
 
+
+/* ================================================================ lock
+   A privacy screen, not a security boundary. The page source is public, so this
+   only stops someone glancing at an already-open browser. The real protection on
+   the data is the token, which lives in localStorage and is never in this file.
+   Stored as a salted hash so the word itself isn't sitting in a public repo. */
+const PW_HASH = '31bd62b997cba5bc9502ddbcb80cc42b73770d958bf0fcb3a950334b928eeedb';
+const UNLOCK_KEY = 'ledger:unlocked';
+let locked = sessionStorage.getItem(UNLOCK_KEY) !== '1';
+
+async function sha256(str){
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+function viewLock(){
+  return `<div class="lockwrap">
+    <div class="lockbox">
+      <h1>Ledger</h1>
+      <div class="locksub">Household</div>
+      <div class="field" style="margin:26px 0 0">
+        <input class="inp" id="pw" type="password" placeholder="Password"
+               autocomplete="current-password" autofocus>
+      </div>
+      <div id="pwErr"></div>
+      <button class="btn" data-unlock style="margin-top:12px">Unlock</button>
+    </div></div>`;
+}
+function wireLock(){
+  const inp = document.getElementById('pw');
+  const go = async ()=>{
+    const h = await sha256('thebooks:' + inp.value);
+    if(h === PW_HASH){
+      sessionStorage.setItem(UNLOCK_KEY, '1');
+      locked = false;
+      loadCache();
+      render();
+      if(cfg.token) pull();
+      return;
+    }
+    document.getElementById('pwErr').innerHTML =
+      `<p class="hint warn" style="margin-top:8px">That isn't it.</p>`;
+    inp.value = ''; inp.focus();
+  };
+  document.querySelector('[data-unlock]').addEventListener('click', go);
+  inp.addEventListener('keydown', e=>{ if(e.key === 'Enter') go(); });
+  inp.focus();
+}
 
 /* ================================================================ setup */
 function viewSetup(){
@@ -1682,6 +1953,8 @@ document.addEventListener('click', e=>{ if(e.target.closest('[data-sync]')) sync
 /* ================================================================ render */
 function render(){
   const v = document.getElementById('view');
+  document.body.classList.toggle('is-locked', locked);
+  if(locked){ v.innerHTML = viewLock(); wireLock(); return; }
   paintNav();
   if(!D){ v.innerHTML = viewSetup(); wireSetup(); paintSync(); return; }
   v.innerHTML = state.view === 'dash'   ? viewDash()
@@ -1790,15 +2063,18 @@ function wireLedger(){
 
 
 /* ---------------------------------------------------------------- boot */
-try {
-  const cached = localStorage.getItem(KEY);
-  if(cached){ D = JSON.parse(cached); migrate(); autoCheckStale(); bootState(); }
-} catch(e){ D = null; }
+function loadCache(){
+  try {
+    const cached = localStorage.getItem(KEY);
+    if(cached){ D = JSON.parse(cached); migrate(); autoCheckStale(); bootState(); }
+  } catch(e){ D = null; }
+}
+if(!locked) loadCache();
 
 paintNav();
 render();
 paintSync();
-if(cfg.token) pull(); else setSync('idle');
+if(cfg.token && !locked) pull(); else if(!cfg.token) setSync('idle');
 </script>
 </body>
 </html>
