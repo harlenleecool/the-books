@@ -173,6 +173,26 @@ button.act:hover{color:var(--brass)}
 }
 .tcol.cur .lb{color:var(--ink)}
 
+.upcoming{display:flex;flex-direction:column}
+.up{
+  display:grid;grid-template-columns:118px 1fr auto 66px;gap:14px;align-items:baseline;
+  padding:10px 0;border-bottom:1px solid var(--rule-soft);
+}
+.up.done{opacity:.45}
+.up-when{font-family:var(--mono);font-size:11.5px;letter-spacing:.06em;color:var(--ink-dim);white-space:nowrap}
+.up-name{font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.up-name .dim{margin-left:8px;font-size:11.5px}
+.up-amt{font-size:13.5px}
+.up-tag{text-align:right}
+.seen-ok{color:#5FA36B}
+@media(max-width:760px){
+  .up{grid-template-columns:1fr auto;row-gap:2px}
+  .up-when{grid-column:1/-1;order:1}
+  .up-name{order:2}
+  .up-amt{order:3;text-align:right}
+  .up-tag{grid-column:1/-1;order:4;text-align:left;margin-top:2px}
+}
+
 /* ---------------------------------------------------------------- forms */
 .field{margin-bottom:15px}
 .field label{
@@ -424,9 +444,19 @@ function migrate(){
     if(!c.status) c.status = c.balance > 0 ? 'active' : 'paidoff';
     if(c.paidOff === undefined) c.paidOff = '';
   });
+  // bills are named one way on the statement and another in the ledger — rent is
+  // written as "Flex", insurance as "Progressive". Seed the known ones.
+  const BILL_ITEM = {
+    'Rent':'Flex', 'ATT':'ATT', 'SCE (Electric)':'SCE', 'Auto Insurance':'Progressive',
+    'Spectrum':'Spectrum', 'Kindle Unlimited':'Kindle Unlimited', 'Netflix':'Netflix',
+    'DropBox':'DropBox', 'Norton':'Norton', 'Spotify':'Spotify', 'Patreon':'Patreon',
+    'Apple Music':'Apple', 'Apple TV+':'Apple', 'Apple iCloud':'Apple',
+  };
   (D.bills||[]).forEach((b,i)=>{
     if(!b.id) b.id = `b${String(i+1).padStart(3,'0')}`;
     if(!b.sub){ const m = MAP[b.cat] || ['Bills','Utilities']; b.cat = m[0]; b.sub = m[1]; }
+    if(b.ledgerItem === undefined) b.ledgerItem = BILL_ITEM[b.name] || '';
+    if(b.autoCheckedFrom === undefined) b.autoCheckedFrom = '';
   });
 }
 
@@ -525,11 +555,12 @@ async function pull(){
     return setSync('conflict', 'This device has unsaved changes and the repo has a newer copy');
   }
   D = remote; migrate();
+  const flipped = autoCheckStale();
   cfg.sha = j.sha; saveCfg();
   try { localStorage.setItem(KEY, JSON.stringify(D)); } catch(e){}
   bootState();
-  setSync('saved');
   render();
+  if(flipped) save(); else setSync('saved');
 }
 
 async function push(){
@@ -655,7 +686,7 @@ document.addEventListener('click', e => {
 /* ---------------------------------------------------------------- boot */
 try {
   const cached = localStorage.getItem(KEY);
-  if(cached){ D = JSON.parse(cached); migrate(); bootState(); }
+  if(cached){ D = JSON.parse(cached); migrate(); autoCheckStale(); bootState(); }
 } catch(e){ D = null; }
 
 paintNav();
@@ -719,6 +750,9 @@ function viewDash(){
       <div class="val num ${net<0?'neg':''}">${money(net)}</div>
       <div class="meta">${totalCap ? `caps total ${money(totalCap,{cents:false})}` : 'no caps set'}${overCount?` · <span style="color:var(--oxide)">${overCount} over</span>`:''}</div></div>
   </div>`;
+
+  /* --- what's due in the next week --- */
+  html += viewUpcoming();
 
   /* --- the cap lines --- */
   html += `<div class="sec"><div class="sec-head"><h3>Against your caps</h3><div class="line"></div>
@@ -878,6 +912,52 @@ function editCaps(){
     }
   });
   document.body.appendChild(m);
+}
+
+/* ---------------------------------------------------------------- upcoming */
+// this one runs off the real calendar, not the ledger — "upcoming" means upcoming
+function nextDue(dueDay, from){
+  const d = new Date(from.getFullYear(), from.getMonth(), 1);
+  for(let k=0;k<2;k++){
+    const last = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate();
+    const cand = new Date(d.getFullYear(), d.getMonth(), Math.min(dueDay, last));
+    if(cand >= from) return cand;
+    d.setMonth(d.getMonth()+1);
+  }
+  return null;
+}
+function viewUpcoming(){
+  const now = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const horizon = new Date(now); horizon.setDate(horizon.getDate() + 7);
+
+  const rows = D.bills.filter(b=>b.active==='yes').map(b=>{
+    const when = nextDue(b.dueDay, now);
+    const mk = when ? `${when.getFullYear()}-${String(when.getMonth()+1).padStart(2,'0')}` : null;
+    return {b, when, info: billInfo(b, mk)};
+  }).filter(r => r.when && r.when <= horizon)
+    .sort((a,b)=> a.when - b.when);
+
+  if(!rows.length) return `<div class="sec"><div class="sec-head"><h3>Next seven days</h3><div class="line"></div></div>
+    <div class="empty" style="padding:22px">Nothing due in the next week.</div></div>`;
+
+  const owed = rows.filter(r=>!r.info.paid).reduce((a,r)=>a+r.b.amount,0);
+  const dayName = d => {
+    const diff = Math.round((d - now)/86400000);
+    return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow'
+      : d.toLocaleDateString('en-US',{weekday:'short', month:'short', day:'numeric'});
+  };
+  return `<div class="sec"><div class="sec-head"><h3>Next seven days</h3><div class="line"></div>
+    <span class="act num" style="color:${owed?'var(--ink)':'var(--ink-faint)'}">${money(owed)}</span>
+    <span class="act">${owed?'still to pay':'all covered'}</span></div>
+    <div class="upcoming">${rows.map(r=>`
+      <div class="up ${r.info.paid?'done':''}">
+        <div class="up-when">${dayName(r.when)}</div>
+        <div class="up-name">${esc(r.b.name)}<span class="dim">${esc(r.b.method||r.b.sub)}</span></div>
+        <div class="up-amt num">${money(r.b.amount)}</div>
+        <div class="up-tag">${r.info.paid
+          ? `<span class="pill on">paid</span>`
+          : (r.info.unmapped ? `<span class="pill">not linked</span>` : `<span class="pill due">due</span>`)}</div>
+      </div>`).join('')}</div></div>`;
 }
 
 /* ================================================================ add */
@@ -1081,43 +1161,107 @@ function viewLedger(){
 }
 
 /* ================================================================ bills */
+// "now" comes from the ledger itself, not the clock — a month-old export shouldn't
+// make every bill look overdue
+function ledgerNow(){
+  if(!D.transactions.length) return fmtISO(today);
+  return D.transactions.reduce((a,t)=> t.date > a ? t.date : a, D.transactions[0].date);
+}
+function daysBetween(a, b){ return Math.round((parseISO(b) - parseISO(a)) / 86400000); }
+
+function billInfo(b, month){
+  const ref = ledgerNow();
+  const mk = month || ref.slice(0,7);
+  if(!b.ledgerItem) return {last:null, gap:null, paid:false, ref, unmapped:true};
+  const pays = D.transactions.filter(t => t.amt < 0 && t.item === b.ledgerItem);
+  const inMonth = pays.filter(t => t.date.slice(0,7) === mk);
+  const paidAmt = inMonth.reduce((a,t)=> a - t.amt, 0);
+  if(!pays.length) return {last:null, gap:null, paid:false, paidAmt:0, count:0, ref, unmapped:false};
+  const last = pays.reduce((a,t)=> t.date > a.date ? t : a);
+  return {last, gap: daysBetween(last.date, ref), paid: inMonth.length > 0,
+          paidAmt, count: inMonth.length, ref, unmapped:false};
+}
+
+// Setting a bill back to Active by hand has to stick. Stamping it with the payment
+// the sweep last saw means the sweep won't undo the choice on its next pass.
+function stampManual(b){
+  const i = billInfo(b);
+  b.autoCheckedFrom = i.last ? i.last.date : 'never';
+}
+
+// An active bill with no sighting in 30 days drops to Check. It fires once per
+// payment, so setting it back to Active by hand isn't immediately undone.
+function autoCheckStale(){
+  let changed = false;
+  for(const b of D.bills){
+    if(b.active !== 'yes') continue;
+    const {last, gap} = billInfo(b);
+    if(gap === null || gap <= 30) continue;
+    const key = last.date;
+    if(b.autoCheckedFrom === key) continue;
+    b.active = 'unsure'; b.autoCheckedFrom = key; changed = true;
+  }
+  return changed;
+}
+
 function viewBills(){
   const active = D.bills.filter(b=>b.active==='yes');
   const unsure = D.bills.filter(b=>b.active==='unsure');
   const off    = D.bills.filter(b=>b.active==='no');
-  const total  = active.reduce((a,b)=>a+b.amount,0);
-  const maybe  = unsure.reduce((a,b)=>a+b.amount,0);
-  const dom    = today.getDate();
+  const ref    = ledgerNow();
+  const refMonth = `${monthName(ref)} ${ref.slice(0,4)}`;
+
+  const info = Object.fromEntries(D.bills.map(b=>[b.id, billInfo(b)]));
+  const paid   = active.filter(b=>info[b.id].paid);
+  const unpaid = active.filter(b=>!info[b.id].paid);
+  const paidSum   = paid.reduce((a,b)=>a+info[b.id].paidAmt,0);
+  const unpaidSum = unpaid.reduce((a,b)=>a+b.amount,0);
 
   const LBL = {yes:'Active', no:'Paused', unsure:'Check'};
   const row = b => {
-    const soon = b.active==='yes' && b.dueDay>=dom && b.dueDay<=dom+5;
+    const i = info[b.id];
+    let seen, flag = '';
+    if(i.unmapped) seen = `<span class="dim">not linked</span>`;
+    else if(!i.last) seen = `<span class="dim">never seen</span>`;
+    else if(i.paid){
+      const off = Math.abs(i.paidAmt - b.amount);
+      seen = `<span class="seen-ok">${money(i.paidAmt)}</span>` +
+        `<div class="dim">${i.count} payment${i.count===1?'':'s'}</div>`;
+      // the figure on file and what actually went out often disagree — say so
+      if(b.amount > 0 && off > Math.max(1, b.amount * 0.05))
+        flag = `<span class="pill due" title="On file as ${money(b.amount)}">off by ${money(off,{cents:false})}</span>`;
+    } else {
+      seen = `<span class="dim">last ${i.last.date.slice(5).replace('-','/')}</span>`;
+      if(b.active==='yes') flag = `<span class="pill due">unpaid</span>`;
+    }
     return `<tr data-billedit="${b.id}" style="cursor:pointer">
-      <td>${esc(b.name)}<div class="dim">${esc(b.cat)}${b.sub?' / '+esc(b.sub):''}${b.note?' · '+esc(b.note):''}</div></td>
-      <td class="dim hide-s">${esc(b.method||'—')}</td>
-      <td class="num dim" style="white-space:nowrap">${b.dueDay}${soon?' <span class="pill due">soon</span>':''}</td>
+      <td>${esc(b.name)}<div class="dim">${esc(b.cat)}${b.sub?' / '+esc(b.sub):''}${b.method?' · '+esc(b.method):''}</div></td>
+      <td class="num dim">${b.dueDay}</td>
       <td class="r">${money(b.amount)}</td>
+      <td class="num hide-s" style="font-size:12px">${seen}</td>
+      <td class="hide-s">${flag}</td>
       <td><button class="pill ${b.active==='yes'?'on':b.active==='no'?'off':''}" data-billtoggle="${b.id}"
           title="Tap to change status">${LBL[b.active]}</button></td></tr>`;
   };
-  const ordered = [...active, ...unsure, ...off];
+  const ordered = [...unpaid, ...paid, ...unsure, ...off];
+  const nolink = D.bills.filter(b=>b.active!=='no' && !b.ledgerItem);
 
-  return `<div class="monthbar"><h2>Recurring</h2><span class="yr">every month</span>
+  return `<div class="monthbar"><h2>Recurring</h2><span class="yr">${esc(refMonth)}</span>
     <div class="mnav"><button class="today" data-billnew>+ Add bill</button></div></div>
   <div class="stats">
-    <div class="stat"><div class="lbl">Active</div><div class="val num">${money(total)}</div>
-      <div class="meta">${active.length} bills</div></div>
-    <div class="stat"><div class="lbl">Unconfirmed</div><div class="val num" style="color:var(--ink-dim)">${money(maybe)}</div>
-      <div class="meta">${unsure.length} to check</div></div>
-    <div class="stat"><div class="lbl">If all are live</div><div class="val num">${money(total+maybe)}</div>
-      <div class="meta">per month</div></div>
+    <div class="stat"><div class="lbl">Still due</div><div class="val num ${unpaidSum?'neg':''}">${money(unpaidSum)}</div>
+      <div class="meta">${unpaid.length} of ${active.length} bills</div></div>
+    <div class="stat"><div class="lbl">Paid this month</div><div class="val num in">${money(paidSum)}</div>
+      <div class="meta">${paid.length} seen in the ledger</div></div>
+    <div class="stat"><div class="lbl">Active total</div><div class="val num">${money(paidSum+unpaidSum)}</div>
+      <div class="meta">${unsure.length} more to confirm</div></div>
   </div>
-  ${unsure.length ? `<p class="hint" style="margin:-12px 0 22px">
-    <b>${unsure.length} subscriptions carried over that nobody has confirmed.</b>
-    Tap a status to cycle it, or tap the row to edit or delete the bill.</p>`
-    : `<p class="hint" style="margin:-12px 0 22px">Tap any row to edit it. Pause a bill you're not paying right now; delete one you're done with for good.</p>`}
-  ${ordered.length ? `<table class="tbl"><thead><tr><th>Bill</th><th class="hide-s">Paid with</th><th>Due</th>
-    <th style="text-align:right">Amount</th><th>Status</th></tr></thead>
+  <p class="hint" style="margin:-12px 0 20px">
+    Paid or unpaid is read from your ledger, matched on the item name. Tap a row to edit it or fix what it's linked to.
+    ${nolink.length?`<br><b>${nolink.length} bills aren't linked to a ledger item</b> — they can't be checked off automatically.`:''}</p>
+  ${ordered.length ? `<table class="tbl"><thead><tr><th>Bill</th><th>Due</th>
+    <th style="text-align:right">Amount</th><th class="hide-s">Paid this month</th>
+    <th class="hide-s"></th><th>Status</th></tr></thead>
     <tbody>${ordered.map(row).join('')}</tbody></table>`
   : `<div class="empty"><b>No recurring bills yet</b>Add your rent, utilities, subscriptions — anything that comes back every month.</div>`}`;
 }
@@ -1127,8 +1271,9 @@ function billSheet(id){
   const isNew = !id;
   const b = isNew
     ? {id:'b'+Date.now().toString(36), name:'', cat:'Bills', sub:'Utilities', amount:'',
-       dueDay:1, method:'', active:'yes', note:''}
+       dueDay:1, method:'', active:'yes', note:'', ledgerItem:'', autoCheckedFrom:''}
     : {...D.bills.find(x=>x.id===id)};
+  if(isNew) b.ledgerItem = '';
 
   const cats = Object.keys(D.categories).filter(c=>c!=='Income');
   const methods = [...new Set([...D.bills.map(x=>x.method).filter(Boolean), ...D.accounts])].sort();
@@ -1157,7 +1302,16 @@ function billSheet(id){
           <datalist id="bSubList">${subsFor(b.cat).map(s=>`<option value="${esc(s)}">`).join('')}</datalist></div>
       </div>
 
-      <div class="field"><label>Paid with</label>
+      <div class="field"><label>Ledger item — the name this is written under in your ledger</label>
+      <input class="inp" id="bItem" list="bItemList" value="${esc(b.ledgerItem||'')}" placeholder="leave blank if it's never logged">
+      <datalist id="bItemList">${Object.keys(D.items).map(x=>`<option value="${esc(x)}">`).join('')}</datalist>
+      <div class="hint">${b.ledgerItem
+        ? (()=>{ const i = billInfo(b); return i.last
+            ? `Last seen ${parseISO(i.last.date).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})} for ${money(Math.abs(i.last.amt))}.`
+            : 'Nothing in the ledger under that name yet.'; })()
+        : 'Without this, the bill can never be marked paid.'}</div></div>
+
+    <div class="field"><label>Paid with</label>
         <input class="inp" id="bMethod" list="bMethodList" value="${esc(b.method)}" placeholder="Household Funds">
         <datalist id="bMethodList">${methods.map(x=>`<option value="${esc(x)}">`).join('')}</datalist></div>
 
@@ -1216,6 +1370,8 @@ function billSheet(id){
         amount: Math.max(0, Number(m.querySelector('#bAmt').value) || 0),
         dueDay: Math.min(31, Math.max(1, Number(m.querySelector('#bDue').value) || 1)),
         method: m.querySelector('#bMethod').value.trim(),
+        ledgerItem: m.querySelector('#bItem').value.trim(),
+        autoCheckedFrom: b.autoCheckedFrom || '',
         active: b.active,
         note: m.querySelector('#bNote').value.trim(),
       };
@@ -1224,6 +1380,7 @@ function billSheet(id){
       if(rec.sub && !D.categories[rec.cat].includes(rec.sub)){
         D.categories[rec.cat].push(rec.sub); D.categories[rec.cat].sort();
       }
+      if(rec.active === 'yes') stampManual(rec);
       const i = D.bills.findIndex(x=>x.id===b.id);
       if(i >= 0) D.bills[i] = rec; else D.bills.push(rec);
       D.bills.sort((x,y)=> y.amount - x.amount);
@@ -1245,6 +1402,7 @@ document.addEventListener('click', e=>{
     e.stopPropagation();
     const bill = D.bills.find(x=>x.id===tg.dataset.billtoggle);
     bill.active = bill.active==='yes' ? 'no' : bill.active==='no' ? 'unsure' : 'yes';
+    if(bill.active === 'yes') stampManual(bill);
     save(); render();
     return;
   }
@@ -1634,7 +1792,7 @@ function wireLedger(){
 /* ---------------------------------------------------------------- boot */
 try {
   const cached = localStorage.getItem(KEY);
-  if(cached){ D = JSON.parse(cached); migrate(); bootState(); }
+  if(cached){ D = JSON.parse(cached); migrate(); autoCheckStale(); bootState(); }
 } catch(e){ D = null; }
 
 paintNav();
